@@ -12,7 +12,18 @@ from qbstyles import mpl_style
 from pathlib import Path
 
 
-mpl_style(dark=True)
+mpl_style(dark=True, minor_ticks=False)
+
+def _apply_x_axis_format(ax, days):
+    """Show hours if generating one day"""
+    if days == 1:
+        ax.xaxis.set_major_locator(mdates.HourLocator(interval=1))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M'))
+        
+    else:
+        ax.xaxis.set_major_locator(mdates.AutoDateLocator())
+        ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d %H:%M'))
+
 def generate_line_graph(df, output, days):
     """Standard line graph"""
     fig, ax = plt.subplots(figsize=(12, 6))
@@ -25,7 +36,7 @@ def generate_line_graph(df, output, days):
     ax.set_title(f'Barometric Pressure - Last {days} Days', fontsize=14, fontweight='bold')
     ax.grid(True, alpha=0.3)
     ax.legend()
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d %H:%M'))
+    _apply_x_axis_format(ax, days)
     plt.xticks(rotation=45)
     plt.tight_layout()
     plt.savefig(output, dpi=150, bbox_inches='tight')
@@ -50,7 +61,7 @@ def generate_smooth_graph(df, output, days, window=12):
     ax.set_title(f'Barometric Pressure with Trend - Last {days} Days', fontsize=14, fontweight='bold')
     ax.grid(True, alpha=0.3)
     ax.legend()
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d %H:%M'))
+    _apply_x_axis_format(ax, days)
     plt.xticks(rotation=45)
     plt.tight_layout()
     plt.savefig(output, dpi=150, bbox_inches='tight')
@@ -71,7 +82,7 @@ def generate_area_graph(df, output, days):
     ax.set_title(f'Barometric Pressure Area - Last {days} Days', fontsize=14, fontweight='bold')
     ax.grid(True, alpha=0.3)
     ax.legend()
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d %H:%M'))
+    _apply_x_axis_format(ax, days)
     plt.xticks(rotation=45)
     plt.tight_layout()
     plt.savefig(output, dpi=150, bbox_inches='tight')
@@ -160,7 +171,7 @@ def generate_rate_of_change(df, output, days):
     ax.set_ylabel('Pressure Change (hPa/hour)', fontsize=12)
     ax.set_title(f'Rate of Pressure Change - Last {days} Days', fontsize=14, fontweight='bold')
     ax.grid(True, alpha=0.3, axis='y')
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d %H:%M'))
+    _apply_x_axis_format(ax, days)
     plt.xticks(rotation=45)
     
     # Legend
@@ -187,8 +198,8 @@ def generate_dashboard(df, output, days):
     ax1.set_title('Pressure Over Time', fontweight='bold')
     ax1.set_ylabel('Pressure (hPa)')
     ax1.grid(True, alpha=0.3)
-    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d'))
-    
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M' if days == 1 else '%m/%d'))
+
     # 2. Distribution
     ax2 = fig.add_subplot(gs[1, 0])
     ax2.hist(df['pressure_hpa'], bins=20, color='#2E86AB', alpha=0.7, edgecolor='black')
@@ -249,9 +260,9 @@ def generate_dashboard(df, output, days):
 
 def apply_theme(theme: str):
     if theme == "dark":
-        mpl_style(dark=True)
+        mpl_style(dark=True, minor_ticks=False)
     else:
-        mpl_style(dark=False)
+        mpl_style(dark=False, minor_ticks=False)
 
 
 def generate_graph(days=7, output=None, graph_type='line',
