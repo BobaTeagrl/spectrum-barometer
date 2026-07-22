@@ -6,6 +6,7 @@ import yaml
 import time
 import re
 import click
+import fcntl
 from io import StringIO
 from datetime import datetime, timedelta
 import os
@@ -88,18 +89,27 @@ class BarometerScraper:
     
     def save_reading(self, pressure):
         # save pressure reading to CSV file
+        # locked so a concurrent scrape and background thread can't interleave writes
         data_file = get_data_dir() / 'readings.csv'
-        
+        timestamp = datetime.now().isoformat()
+
         data = {
-            'timestamp': [datetime.now().isoformat()],
+            'timestamp': [timestamp],
             'pressure_pa': [pressure],
             'pressure_hpa': [pressure / 100]
         }
-        
         df = pandas.DataFrame(data)
-        file_exists = data_file.exists()
-        df.to_csv(data_file, mode='a', header=not file_exists, index=False)
-        
+
+        with open(data_file, 'a', newline='') as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                write_header = f.tell() == 0
+                df.to_csv(f, mode='a', header=write_header, index=False)
+                f.flush()
+                os.fsync(f.fileno())
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
         return True
 
 
@@ -124,7 +134,7 @@ def cli(ctx, verbose):
 @cli.command()
 def version():
     """Show version information"""
-    click.echo("spectrum-barometer version 2.2.3! (that was fast :3)")
+    click.echo("spectrum-barometer version 2.2.5! (that was fast :3)")
 
 
 @cli.command()
