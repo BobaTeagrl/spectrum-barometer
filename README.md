@@ -74,7 +74,10 @@ All data is stored in `~/spectrum-barometer/` regardless of where you run the co
 barometer scrape
 
 # Start continuous monitoring (every 5 minutes by default)
-barometer monitor
+barometer start
+
+# Stop continuous monitoring
+barometer stop
 
 # Generate a graph
 barometer graph
