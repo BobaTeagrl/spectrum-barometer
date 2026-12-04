@@ -16,7 +16,7 @@ pip install spectrum-barometer
 
 
 
-### Install with pip and git
+### Install with pipx and git
 ```bash
 pipx install git+https://github.com/BobaTeagrl/spectrum-barometer.git
 ```
