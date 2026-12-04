@@ -1,79 +1,129 @@
-# try putting more logic here to make both cli and web code cleaner
-import logging
+import csv
+from contextlib import contextmanager
 from datetime import datetime, timedelta
-import shutil
+from hashlib import sha256
+import logging
+import os
 from pathlib import Path
-import pandas
-import psutil
-from barometer.paths import get_config_file, get_data_dir, get_archive_dir, get_logs_dir
-from barometer.data import load_data
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+from barometer.paths import get_data_dir, get_archive_dir, get_logs_dir
+from barometer.data import load_data, readings_lock
+
+
+def _sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _staged_csv(directory):
+    # A .tmp suffix keeps an unfinished batch out of archive discovery.
+    with NamedTemporaryFile(mode='w', dir=directory, suffix='.tmp',
+                            encoding='utf-8', newline='', delete=False) as stream:
+        try:
+            yield stream
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+
+
+def _archive_readings(archive_dir, cutoff):
+    live = get_data_dir() / 'readings.csv'
+    if not live.exists():
+        return False
+
+    with live.open(encoding='utf-8', newline='') as source:
+        rows = csv.reader(source, strict=True)
+        header = next(rows, None)
+        if header is None:
+            return False
+        timestamp_index = header.index('timestamp')
+        with _staged_csv(archive_dir) as batch, _staged_csv(live.parent) as recent:
+            archive_writer = csv.writer(batch)
+            recent_writer = csv.writer(recent)
+            archive_writer.writerow(header)
+            recent_writer.writerow(header)
+            has_old_rows = False
+            for row in rows:
+                # Preserve unclassifiable records in the live file for recovery.
+                try:
+                    old = datetime.fromisoformat(row[timestamp_index]) < cutoff
+                except (ValueError, IndexError, TypeError):
+                    old = False
+                if old:
+                    archive_writer.writerow(row)
+                    has_old_rows = True
+                else:
+                    recent_writer.writerow(row)
+
+            if not has_old_rows:
+                return False
+
+            os.fchmod(recent.fileno(), S_IMODE(os.fstat(source.fileno()).st_mode))
+            for stream in (batch, recent):
+                stream.flush()
+                os.fsync(stream.fileno())
+
+            # Identical batches reuse their archive on a retry after interruption.
+            digest = sha256()
+            with open(batch.name, 'rb') as contents:
+                for chunk in iter(lambda: contents.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            archive = archive_dir / f'readings_archive_{digest.hexdigest()}.csv'
+            if not archive.exists():
+                os.rename(batch.name, archive)
+            _sync_directory(archive_dir)
+            os.replace(recent.name, live)
+            _sync_directory(live.parent)
+            return True
 
 
 def archive_old_data(keep_days=90):
-    """
-    Archive old logs and data.
-    
-    Args:
-        keep_days: Number of days of recent data to keep
-        
-    Returns:
-        dict: {
-            'success': bool,
-            'archived_items': int,
-            'message': str,
-            'archive_path': Path or None
-        }
-    """
+    """Move old readings and logs into this month's archive."""
+    archived_items = 0
+    archive_dir = None
     try:
-        archive_dir = get_archive_dir() / datetime.now().strftime('%Y-%m')
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        
-        archived_items = 0
-        
-        # Archive logs
-        log_file = get_logs_dir() / 'barometer.log'
-        if log_file.exists():
-            log_size = log_file.stat().st_size / 1024 / 1024
-            if log_size > 10:
-                shutil.copy(log_file, archive_dir / 'barometer.log')
-                log_file.write_text('')
+        if keep_days < 0:
+            raise ValueError('Retention must be zero or more days')
+        now = datetime.now()
+        cutoff = now - timedelta(days=keep_days)
+        archive_dir = get_archive_dir() / now.strftime('%Y-%m')
+        with readings_lock():
+            archive_dir.mkdir(exist_ok=True)
+            # Persist the directory chain before removing anything from live data.
+            _sync_directory(archive_dir.parent.parent)
+            _sync_directory(archive_dir.parent)
+            if _archive_readings(archive_dir, cutoff):
                 archived_items += 1
-        
-        # Archive old CSV data
-        df = load_data()
-        if df is not None and not df.empty:
-            cutoff = datetime.now() - timedelta(days=keep_days)
-            old_data = df[df['timestamp'] < cutoff]
-            recent_data = df[df['timestamp'] >= cutoff]
-            
-            if not old_data.empty:
-                old_data.to_csv(archive_dir / 'readings_archive.csv', index=False)
-                data_file = get_data_dir() / 'readings.csv'
-                recent_data.to_csv(data_file, index=False)
+
+            log_file = get_logs_dir() / 'barometer.log'
+            if log_file.exists() and log_file.stat().st_size > 10 * 1024 * 1024:
+                # Open writers can finish on the old inode. WatchedFileHandler
+                # reopens the live pathname on the next log message.
+                log_file.rename(archive_dir / f'barometer_{uuid4().hex}.log')
                 archived_items += 1
-        
-        if archived_items == 0:
-            return {
-                'success': True,
-                'archived_items': 0,
-                'message': 'No items needed archiving',
-                'archive_path': None
-            }
-        
+                _sync_directory(archive_dir)
+                _sync_directory(log_file.parent)
+
         return {
             'success': True,
             'archived_items': archived_items,
-            'message': f'Archived {archived_items} item(s)',
-            'archive_path': archive_dir
+            'message': (f'Archived {archived_items} item(s)' if archived_items
+                        else 'No items needed archiving'),
+            'archive_path': archive_dir if archived_items else None,
         }
-        
     except Exception as e:
         logging.error(f"Archive failed: {e}")
         return {
             'success': False,
-            'archived_items': 0,
+            'archived_items': archived_items,
             'message': f'Error: {e}',
-            'archive_path': None
+            'archive_path': archive_dir if archived_items else None,
         }
 
 

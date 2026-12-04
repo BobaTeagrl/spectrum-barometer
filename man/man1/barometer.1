@@ -1,0 +1,59 @@
+.TH "BAROMETER" "1" "2026-12-04" "2.2.5" "barometer Manual"
+.SH NAME
+barometer \- Read air pressure from Spectrum routers.
+.SH SYNOPSIS
+.B barometer
+[OPTIONS] COMMAND [ARGS]...
+.SH DESCRIPTION
+Read air pressure from Spectrum routers.
+.PP
+Use --help on any command to see its options.
+.SH OPTIONS
+.TP
+\fB\-v,\fP \-\-verbose
+Enable verbose logging
+.SH COMMANDS
+.PP
+\fBversion\fP
+  Show version information
+  See \fBbarometer-version(1)\fP for full documentation on the \fBversion\fP command.
+.PP
+\fBconfig\fP
+  Manage configuration file
+  See \fBbarometer-config(1)\fP for full documentation on the \fBconfig\fP command.
+.PP
+\fBinfo\fP
+  Show data locations and project setup.
+  See \fBbarometer-info(1)\fP for full documentation on the \fBinfo\fP command.
+.PP
+\fBtest\fP
+  Test connection to router and data extraction
+  See \fBbarometer-test(1)\fP for full documentation on the \fBtest\fP command.
+.PP
+\fBscrape\fP
+  Collect and save a single pressure reading.
+  See \fBbarometer-scrape(1)\fP for full documentation on the \fBscrape\fP command.
+.PP
+\fBgraph\fP
+  Graph stored pressure readings.
+  See \fBbarometer-graph(1)\fP for full documentation on the \fBgraph\fP command.
+.PP
+\fBarchive\fP
+  Archive old logs and data
+  See \fBbarometer-archive(1)\fP for full documentation on the \fBarchive\fP command.
+.PP
+\fBstats\fP
+  Show statistics about collected data
+  See \fBbarometer-stats(1)\fP for full documentation on the \fBstats\fP command.
+.PP
+\fBweb\fP
+  Run local web dashboard
+  See \fBbarometer-web(1)\fP for full documentation on the \fBweb\fP command.
+.PP
+\fBstart\fP
+  Start monitoring (runs in foreground)
+  See \fBbarometer-start(1)\fP for full documentation on the \fBstart\fP command.
+.PP
+\fBstop\fP
+  Stop background monitoring
+  See \fBbarometer-stop(1)\fP for full documentation on the \fBstop\fP command.

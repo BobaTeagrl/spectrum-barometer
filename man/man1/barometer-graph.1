@@ -1,0 +1,28 @@
+.TH "BAROMETER GRAPH" "1" "2026-12-04" "2.2.5" "barometer graph Manual"
+.SH NAME
+barometer\-graph \- Graph stored pressure readings.
+.SH SYNOPSIS
+.B barometer graph
+[OPTIONS]
+.SH DESCRIPTION
+Graph stored pressure readings.
+.PP
+The default dashboard combines several plots. Choose line for a basic time
+series, smooth for a moving average, or area for a filled time series.
+.PP
+Use daily for the minimum, maximum, and average by day, distribution for a
+histogram, or change for the hourly rate of change. Use all to write every
+graph type to a separate file.
+.SH OPTIONS
+.TP
+\fB\-d,\fP \-\-days INTEGER
+Number of days to display  [default: 7]
+.TP
+\fB\-o,\fP \-\-output TEXT
+Output file path
+.TP
+\fB\-t,\fP \-\-type [line|smooth|area|daily|distribution|change|dashboard|all]
+Type of graph to generate  [default: dashboard]
+.TP
+\fB\-a,\fP \-\-archives
+Include archived data in graph

@@ -6,14 +6,13 @@ import yaml
 import time
 import re
 import click
-import fcntl
 from io import StringIO
 from datetime import datetime, timedelta
 import os
 import shutil
 from barometer.paths import get_config_file, get_app_dir, get_data_dir, get_archive_dir, get_graphs_dir, get_logs_dir
 from barometer.graphs import  generate_area_graph, generate_daily_summary, generate_dashboard, generate_distribution, generate_graph, generate_line_graph, generate_rate_of_change, generate_smooth_graph
-from barometer.data import load_data, setup_logging
+from barometer.data import load_data, readings_lock, setup_logging
 from barometer.actions import  archive_old_data, get_latest_reading, get_statistics, scrape_single_reading
 # disable SSL warnings
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -100,15 +99,10 @@ class BarometerScraper:
         }
         df = pandas.DataFrame(data)
 
-        with open(data_file, 'a', newline='') as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            try:
-                write_header = f.tell() == 0
-                df.to_csv(f, mode='a', header=write_header, index=False)
-                f.flush()
-                os.fsync(f.fileno())
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        with readings_lock(), open(data_file, 'a', newline='') as f:
+            df.to_csv(f, header=f.tell() == 0, index=False)
+            f.flush()
+            os.fsync(f.fileno())
 
         return True
 
@@ -126,7 +120,10 @@ class BarometerScraper:
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose logging')
 @click.pass_context
 def cli(ctx, verbose):
-    """A CLI tool to make use of the barometer in locked down spectrum routers"""
+    """Read air pressure from Spectrum routers.
+
+    Use --help on any command to see its options.
+    """
     ctx.ensure_object(dict)
     ctx.obj['verbose'] = verbose
     setup_logging(verbose)
@@ -188,7 +185,7 @@ def config(ctx, show):
 @cli.command()
 @click.pass_context
 def info(ctx):
-    """Show information about data locations and project setup"""
+    """Show data locations and project setup."""
     click.echo("\nBarometer Project Information")
     click.echo("="*50)
     
@@ -275,7 +272,7 @@ def test(ctx):
 @cli.command()
 @click.pass_context
 def scrape(ctx):
-    """perform a single scrape and save reading"""
+    """Collect and save a single pressure reading."""
     
     click.echo("Performing single scrape...")
     
@@ -297,26 +294,14 @@ def scrape(ctx):
 @click.option('--archives', '-a', is_flag=True, help='Include archived data in graph')
 @click.pass_context
 def graph(ctx, days, output, graph_type, archives):
-    """\b
-    Generate pressure graph from stored data
-    \b
-    Graph types:
-     
-      line         - Standard line graph (default)
-      
-      smooth       - Line with moving average trend
-      
-      area         - Filled area chart
-      
-      daily        - Daily min/max/average summary
-      
-      distribution - Histogram of pressure values
-      
-      change       - Rate of pressure change over time
-      
-      dashboard    - Multi-panel overview
-      
-      all          - Generate all graph types
+    """Graph stored pressure readings.
+
+    The default dashboard combines several plots. Choose line for a basic time
+    series, smooth for a moving average, or area for a filled time series.
+
+    Use daily for the minimum, maximum, and average by day, distribution for a
+    histogram, or change for the hourly rate of change. Use all to write every
+    graph type to a separate file.
     """
     
     if archives:
@@ -387,7 +372,8 @@ def stats(ctx):
 
 # web gui
 @cli.command()
-@click.option("--port", default=5888 )
+@click.option("--port", default=5888, show_default=True,
+              help="Port shown in the startup message. The server currently listens on 5888.")
 def web(port):
     """Run local web dashboard"""
     from web.app import create_app

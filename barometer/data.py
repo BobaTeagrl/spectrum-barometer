@@ -1,6 +1,8 @@
 from barometer.paths import get_data_dir, get_archive_dir
 import pandas
-from datetime import datetime, timedelta
+from contextlib import contextmanager
+import fcntl
+from logging.handlers import WatchedFileHandler
 import logging
 from barometer.paths import get_logs_dir
 
@@ -21,7 +23,20 @@ def _read_and_clean(csv_path):
     return df
 
 
+@contextmanager
+def readings_lock(*, shared=False):
+    # The CSV itself is replaced during archiving, so lock a stable sibling.
+    with (get_data_dir() / '.readings.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+
+
 def load_data(include_archives=False):
+    with readings_lock(shared=True):
+        return _load_data(include_archives)
+
+
+def _load_data(include_archives):
     data_file = get_data_dir() / 'readings.csv'
 
     if not data_file.exists():
@@ -56,7 +71,7 @@ def setup_logging(verbose=False):
         level=level,
         format='%(asctime)s - %(levelname)s - %(message)s',
         handlers=[
-            logging.FileHandler(log_file),
+            WatchedFileHandler(log_file),
             logging.StreamHandler()
         ]
     )
