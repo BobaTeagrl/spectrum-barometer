@@ -19,6 +19,14 @@ jobs:
         with:
           python-version: "3.x"
       
+      - name: Install project and run tests
+        run: |
+          python -m pip install . click-man
+          python -m unittest discover -s tests -v
+
+      - name: Generate man pages
+        run: click-man --target man/man1 barometer
+
       - name: Build release distributions
         run: |
           python -m pip install build

@@ -2,7 +2,19 @@
 
 Monitor barometric pressure from Spectrum SAX2V1S routers.
 
+
+# probably broken
+
+Spectrum pushed a firmware update that removed all worthwhile info from the table i scraped so unless your router wasnt updated it wont work anymore. 
+
+While this is annoying and a little disapointing version 2.3 was released to give any users left the best time possible while they can have it.
+
+Also, as far as i know this was the only tool that pulled from this table so spectrum, if your reading this, me and the guy who did the hard work of cracking the router two teamed ur mom last night and honestly? she was mid. 
+
+
 ## Installation
+
+Requires Python 3.8 or later on a POSIX system, such as Linux or macOS. Windows users can run the CLI in WSL.
 
 ### Quick install (recommended)
 ```bash

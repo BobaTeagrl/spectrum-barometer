@@ -1,12 +1,17 @@
 from flask import Blueprint, render_template, send_from_directory, redirect, url_for, flash, request
-from barometer.data import load_data
-from barometer.graphs import generate_graph
+from barometer import __version__
+from barometer.graphs import generate_graph, graph_filename
 from barometer.paths import get_graphs_dir
 from barometer.actions import archive_old_data, get_statistics, get_latest_reading, scrape_single_reading
-from time import time
+from time import time_ns
 from barometer.background import start_monitoring, stop_monitoring, get_monitor_info
 
 bp = Blueprint("main", __name__)
+
+
+@bp.context_processor
+def version_context():
+    return {'version': __version__}
 
 
 @bp.route("/")
@@ -14,18 +19,24 @@ def dashboard():
     theme = request.args.get("theme", "dark")
     latest = get_latest_reading()
     graphs_dir = get_graphs_dir()
-    graphs = list(graphs_dir.glob('*.png'))
+    graphs = []
+    for kind in ('dashboard', 'line', 'smooth', 'area', 'daily', 'distribution', 'change'):
+        filename = graph_filename(kind)
+        if kind == 'dashboard' and not (graphs_dir / filename).is_file():
+            filename = 'pressure_dashboard.png'  # Older All Graphs output.
+        if (graphs_dir / filename).is_file():
+            label = 'Rate of Change' if kind == 'change' else kind.title()
+            graphs.append((label, filename))
     monitor_info = get_monitor_info() 
 
     return render_template(
         "dashboard.html",
         latest=latest,
-        has_graphs=len(graphs) > 0,
+        graphs=graphs,
         theme=theme,
-        graph_ts=int(time()),
+        graph_ts=time_ns(),
         monitor=monitor_info,
         can_control_monitor=True, 
-        graph_types=['line', 'smooth', 'area', 'daily', 'distribution', 'change', 'dashboard'],
     )
 
 @bp.route("/graph/<name>")
@@ -41,42 +52,12 @@ def generate():
     graph_type = request.form.get("graph_type", "dashboard")
     
     try:
+        result = generate_graph(days=days, graph_type=graph_type, theme=theme,
+                                include_archives=request.form.get('include_archives') == '1')
         if graph_type == 'all':
-            # gwnerate all graph types
-            result = generate_graph(
-                days=days, 
-                output=get_graphs_dir() / 'pressure.png',
-                graph_type='all', 
-                include_archives=False, 
-                theme=theme
-            )
-            flash("All graphs generated successfully!", "success")
+            flash(f"Generated {len(result)} graphs successfully!", "success")
         else:
-            # map graph types to filenames
-            filename_map = {
-                'line': 'pressure_line.png',
-                'smooth': 'pressure_smooth.png',
-                'area': 'pressure_area.png',
-                'daily': 'pressure_daily.png',
-                'distribution': 'pressure_distribution.png',
-                'change': 'pressure_change.png',
-                'dashboard': 'pressure.png'
-            }
-            
-            output_file = get_graphs_dir() / filename_map.get(graph_type, 'pressure.png')
-            
-            result = generate_graph(
-                days=days, 
-                output=output_file, 
-                graph_type=graph_type, 
-                include_archives=False, 
-                theme=theme
-            )
-            
-            if result or graph_type == 'dashboard':  # dashboard doesn't return a path
-                flash(f"{graph_type.title()} graph generated successfully!", "success")
-            else:
-                flash("Failed to generate graph", "error")
+            flash(f"{graph_type.title()} graph generated successfully!", "success")
     except Exception as e:
         flash(f"Error generating graph: {e}", "error")
 
@@ -120,7 +101,7 @@ def stats():
 
 @bp.route("/monitor/start", methods=["POST"])
 def monitor_start():
-    interval = request.form.get('interval', 300, type=int)
+    interval = request.form.get('interval', type=int) if 'interval' in request.form else 300
     
     result = start_monitoring(interval)
     

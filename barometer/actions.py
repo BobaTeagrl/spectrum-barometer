@@ -122,7 +122,7 @@ def archive_old_data(keep_days=90):
         return {
             'success': False,
             'archived_items': archived_items,
-            'message': f'Error: {e}',
+            'message': f'Could not complete archive: {e}',
             'archive_path': archive_dir if archived_items else None,
         }
 
@@ -233,5 +233,5 @@ def scrape_single_reading():
         return {
             'success': False,
             'pressure': None,
-            'message': f'Error: {e}'
+            'message': f'Could not collect reading: {e}'
         }

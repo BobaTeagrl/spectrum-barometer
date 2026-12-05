@@ -3,19 +3,40 @@ import pandas
 import requests
 import urllib3
 import yaml
-import time
 import re
 import click
 from io import StringIO
+from math import isfinite
+from numbers import Real
 from datetime import datetime, timedelta
 import os
 import shutil
+from barometer import __doc__
 from barometer.paths import get_config_file, get_app_dir, get_data_dir, get_archive_dir, get_graphs_dir, get_logs_dir
 from barometer.graphs import  generate_area_graph, generate_daily_summary, generate_dashboard, generate_distribution, generate_graph, generate_line_graph, generate_rate_of_change, generate_smooth_graph
 from barometer.data import load_data, readings_lock, setup_logging
 from barometer.actions import  archive_old_data, get_latest_reading, get_statistics, scrape_single_reading
 # disable SSL warnings
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+def _parse_pressure_pa(value):
+    if isinstance(value, str):
+        # The SAX2V1S also reports the setting as "Pressure = 96231".
+        match = re.fullmatch(
+            r'(?:Pressure\s*=\s*)?([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.0+)?(?:\s*Pa)?',
+            value.strip(), re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        pressure = int(match.group(1).replace(',', ''))
+    elif isinstance(value, Real) and not isinstance(value, bool) and isfinite(value):
+        pressure = int(value)
+        if pressure != value:
+            return None
+    else:
+        return None
+    return pressure if pressure > 0 else None
 
 
 class BarometerScraper:
@@ -59,7 +80,8 @@ class BarometerScraper:
     def extract_barometer_value(self, html_content):
         # extract the barometer pressure value using pandas
         try:
-            tables = pandas.read_html(StringIO(html_content))
+            # Validate thousands separators before removing them.
+            tables = pandas.read_html(StringIO(html_content), thousands=None)
             
             if not tables:
                 logging.error("No tables found")
@@ -72,15 +94,11 @@ class BarometerScraper:
                 logging.error("Could not find 'Barometer Value' in table")
                 return None
             
-            setting_value = barometer_row['Setting'].values[0]
-            match = re.search(r'(\d+)', setting_value)
-            
-            if match:
-                pressure = int(match.group(1))
-                return pressure
-            else:
+            setting_value = barometer_row['Setting'].iloc[0]
+            pressure = _parse_pressure_pa(setting_value)
+            if pressure is None:
                 logging.error(f"Could not parse pressure from: {setting_value}")
-                return None
+            return pressure
             
         except Exception as e:
             logging.error(f"Error parsing HTML: {e}")
@@ -131,7 +149,7 @@ def cli(ctx, verbose):
 @cli.command()
 def version():
     """Show version information"""
-    click.echo("spectrum-barometer version 2.2.5! (that was fast :3)")
+    click.echo(f"spectrum-barometer version {__version__}! (Its u actually using this that made it get this far!) Fuck Spectrum!")
 
 
 @cli.command()
@@ -249,24 +267,21 @@ def test(ctx):
     
     try:
         scraper = BarometerScraper()
-        click.echo("Config loaded")
-        
-        response = scraper.login()
-        if response:
-            click.echo("Connection successful")
-            
-            pressure = scraper.extract_barometer_value(response.text)
-            if pressure:
-                click.echo(f"Data extraction successful")
-                click.echo(f"\nCurrent pressure: {pressure} Pa ({pressure/100:.2f} hPa)")
-                click.echo("\n All tests passed!")
-                return
-        
-        click.echo("Test failed, check logs for details")
-        
-    except Exception as e:
-        click.echo(f" Error: {e}")
-        logging.error(f"Test failed: {e}")
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as e:
+        raise click.ClickException(f"Could not load router configuration: {e}") from e
+    click.echo("Config loaded")
+
+    response = scraper.login()
+    if response is None:
+        raise click.ClickException("Connection failed. Check the log for details.")
+    click.echo("Connection successful")
+
+    pressure = scraper.extract_barometer_value(response.text)
+    if not pressure:
+        raise click.ClickException("Failed to extract pressure from the router response.")
+    click.echo("Data extraction successful")
+    click.echo(f"\nCurrent pressure: {pressure} Pa ({pressure/100:.2f} hPa)")
+    click.echo("\n All tests passed!")
 
 
 @cli.command()
@@ -278,10 +293,9 @@ def scrape(ctx):
     
     result = scrape_single_reading()
     
-    if result['success']:
-        click.echo(result['message'])
-    else:
-        click.echo(f"Failed: {result['message']}")
+    if not result['success']:
+        raise click.ClickException(result['message'])
+    click.echo(result['message'])
 
 @cli.command()
 @click.option('--days', '-d', default=7, show_default=True, help='Number of days to display')
@@ -304,19 +318,20 @@ def graph(ctx, days, output, graph_type, archives):
     graph type to a separate file.
     """
     
-    if archives:
-        click.echo(f"Generating {graph_type} graph for last {days} days (including archives)...")
-    else:
-        click.echo(f"Generating {graph_type} graph for last {days} days...")
+    description = 'all graphs' if graph_type == 'all' else f'{graph_type} graph'
+    archives_note = ' (including archives)' if archives else ''
+    click.echo(f"Generating {description} for the last {days} days{archives_note}...")
     
-    result = generate_graph(days, output, graph_type, include_archives=archives)
+    try:
+        result = generate_graph(days, output, graph_type, include_archives=archives)
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
 
-    if result:
-        abs_path = os.path.abspath(result)
-        click.echo("Graph generated successfully")
-        click.echo(f"Location: {abs_path}")
+    if graph_type == 'all':
+        click.echo(f"Generated {len(result)} graphs in {result[0].parent.absolute()}")
     else:
-        click.echo("Failed to generate graph")
+        click.echo("Graph generated successfully")
+        click.echo(f"Location: {result.absolute()}")
 
 @cli.command()
 @click.option('--keep-days', '-k', default=90, show_default=True, help='Keep data from last N days')
@@ -329,12 +344,11 @@ def archive(ctx, keep_days):
     
     result = archive_old_data(keep_days)
     
-    if result['success']:
-        click.echo(result['message'])
-        if result['archive_path']:
-            click.echo(f"Archive location: {result['archive_path']}")
-    else:
-        click.echo(f"Failed: {result['message']}")
+    if not result['success']:
+        raise click.ClickException(result['message'])
+    click.echo(result['message'])
+    if result['archive_path']:
+        click.echo(f"Archive location: {result['archive_path']}")
 
 @cli.command()
 @click.pass_context
@@ -372,47 +386,45 @@ def stats(ctx):
 
 # web gui
 @cli.command()
-@click.option("--port", default=5888, show_default=True,
-              help="Port shown in the startup message. The server currently listens on 5888.")
+@click.option("--port", type=click.IntRange(1, 65535), default=5888, show_default=True,
+              help="Port for the local web dashboard.")
 def web(port):
     """Run local web dashboard"""
     from web.app import create_app
 
     app = create_app()
     click.echo(f"Web UI running at http://127.0.0.1:{port}")
-    app.run(host="127.0.0.1", port=5888)
+    app.run(host="127.0.0.1", port=port)
 
 
 
 
 
 @cli.command()
-@click.option('--interval', '-i', default=300, show_default=True, help='Interval between readings in seconds')
+@click.option('--interval', '-i', type=click.IntRange(min=1), default=300, show_default=True, help='Interval between readings in seconds')
 @click.pass_context
 def start(ctx, interval):
     """Start monitoring (runs in foreground)"""
     
-    from barometer.background import start_monitoring
+    from barometer.background import start_monitoring, stop_monitoring
 
     result = start_monitoring(interval)
     
-    if result['success']:
-        click.echo(f"✓ {result['message']}")
-        click.echo(f"  PID: {result['pid']}")
-        click.echo("\nMonitoring started. Press Ctrl+C to stop...")
-        
-        try:
-            # Keep process alive
-            import time
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            click.echo("\n\nStopping monitoring...")
-            from barometer.background import stop_monitoring
-            stop_monitoring()
-            click.echo("Monitoring stopped")
-    else:
-        click.echo(f"✗ {result['message']}")
+    if not result['success']:
+        raise click.ClickException(result['message'])
+    click.echo(f"✓ {result['message']}")
+    click.echo(f"  PID: {result['pid']}")
+    click.echo("\nMonitoring started. Press Ctrl+C to stop...")
+
+    try:
+        result['finished'].wait()
+    except KeyboardInterrupt:
+        click.echo("\n\nStopping monitoring...")
+        stopped = stop_monitoring(run_id=result['run_id'])
+        if not stopped['success']:
+            raise click.ClickException(stopped['message'])
+        click.echo(stopped['message'])
+        result['finished'].wait()
 
 
 @cli.command()
@@ -424,10 +436,9 @@ def stop(ctx):
 
     result = stop_monitoring()
     
-    if result['success']:
-        click.echo(f"✓ {result['message']}")
-    else:
-        click.echo(f"✗ {result['message']}")
+    if not result['success']:
+        raise click.ClickException(result['message'])
+    click.echo(f"✓ {result['message']}")
 
 if __name__ == "__main__":
     cli(obj={})

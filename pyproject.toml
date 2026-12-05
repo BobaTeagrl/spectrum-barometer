@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spectrum-barometer"
-version = "2.2.5"
+dynamic = ["version"]
 description = "Monitor barometric pressure from Spectrum SAX2V1S routers"
 readme = "README.md"
 requires-python = ">=3.8"
-license = {text = "MIT"}
+license = {file = "LICENSE.txt"}
 authors = [
     {name = "BobaTeagrl", email = "Unsorted2750@proton.me"}
 ]
@@ -16,6 +16,7 @@ keywords = ["barometer", "pressure", "monitoring", "spectrum", "router", "measur
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX",
     "License :: OSI Approved",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.8",
@@ -55,3 +56,6 @@ py-modules = ["barometer_logger"]
 
 [tool.setuptools.data-files]
 "share/man/man1" = ["man/man1/*.1"]
+
+[tool.setuptools.dynamic]
+version = {attr = "barometer.__version__"}

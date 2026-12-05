@@ -5,8 +5,9 @@ import os
 import logging
 import psutil
 from barometer.paths import get_app_dir
-from datetime import datetime
-from pathlib import Path
+from contextlib import contextmanager
+import fcntl
+from uuid import uuid4
 
 
 def get_state_file():
@@ -25,7 +26,7 @@ def get_pid_file():
 
 
 def get_owner_file():
-    """Get path to owner file (kept around, not used for access control anymore)"""
+    """Get the identity of this particular monitoring run"""
     return get_app_dir() / 'monitor.owner'
 
 
@@ -81,166 +82,144 @@ def _process_still_matches(pid, create_time):
         return False
 
 
-def is_monitoring():
-    """Check if monitoring thread is running"""
-    state_file = get_state_file()
+@contextmanager
+def _monitor_lock():
+    with (get_app_dir() / '.monitor.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
-    if not state_file.exists():
-        return False
 
+def _read_text(path):
     try:
-        state = state_file.read_text().strip()
-    except OSError:
-        return False
-
-    if state != 'running':
-        return False
-
-    pid, create_time = _read_pid_record()
-
-    if _process_still_matches(pid, create_time):
-        return True
-
-    # stale files left over from a crash - clean up
-    _cleanup_state_files()
-    return False
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return ''
 
 
-def is_owned_by_current_process():
-    """Kept for backwards compat, not used to gate start/stop anymore"""
-    pid, _ = _read_pid_record()
-    return pid == os.getpid()
+def _active_state():
+    """Read under _monitor_lock. A stopping worker still owns its slot."""
+    state = _read_text(get_state_file())
+    if state in ('running', 'stop') and _process_still_matches(*_read_pid_record()):
+        return state
+    if state or get_pid_file().exists():
+        _cleanup_state_files()
+    return None
 
 
 def get_monitor_info():
-    """Get monitoring status"""
-    interval_file = get_interval_file()
-    interval = 300
-
-    if interval_file.exists():
+    with _monitor_lock():
+        state = _active_state()
+        pid, _ = _read_pid_record() if state else (None, None)
         try:
-            interval = int(interval_file.read_text().strip())
+            interval = int(_read_text(get_interval_file())) if state else None
         except ValueError:
-            pass
-
-    running = is_monitoring()
-    pid, _ = _read_pid_record() if running else (None, None)
-
-    return {
-        'running': running,
-        'pid': pid,
-        'interval': interval if running else None,
-    }
+            interval = 300
+        return {'running': state == 'running', 'stopping': state == 'stop',
+                'pid': pid, 'interval': interval}
 
 
-# Thread management (only exists in the process that started it)
-_monitor_thread = None
+def is_monitoring():
+    return get_monitor_info()['running']
 
 
-def _monitor_loop(interval):
-    """Internal monitoring loop"""
+def is_owned_by_current_process():
+    with _monitor_lock():
+        return bool(_active_state()) and _read_pid_record()[0] == os.getpid()
+
+
+# Only the process that started this run needs a shutdown callback.
+_local_owner = None
+
+
+def stop_owned_monitor():
+    owner = _local_owner
+    if owner is not None and owner[0] == os.getpid():
+        stop_monitoring(run_id=owner[1])
+
+
+def _monitor_loop(interval, run_id, finished):
+    global _local_owner
     from barometer.actions import scrape_single_reading
 
-    state_file = get_state_file()
-
-    while state_file.exists() and state_file.read_text().strip() == 'running':
+    try:
+        next_reading = time.monotonic()
+        while True:
+            with _monitor_lock():
+                if (_read_text(get_owner_file()) != run_id or
+                        _read_text(get_state_file()) != 'running'):
+                    break
+            remaining = next_reading - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(remaining, 1))
+                continue
+            try:
+                result = scrape_single_reading()
+                if result['success']:
+                    logging.info(f"Background scrape: {result['pressure']:.2f} hPa")
+                else:
+                    logging.error(f"Background scrape failed: {result['message']}")
+            except Exception:
+                logging.exception("Monitor error")
+            next_reading = time.monotonic() + interval
+    finally:
         try:
-            result = scrape_single_reading()
-            if result['success']:
-                logging.info(f"Background scrape: {result['pressure']:.2f} hPa")
-            else:
-                logging.error(f"Background scrape failed: {result['message']}")
-        except Exception as e:
-            logging.error(f"Monitor error: {e}")
-
-        # Sleep in small chunks so we can stop quickly
-        for _ in range(interval):
-            if not state_file.exists() or state_file.read_text().strip() != 'running':
-                break
-            time.sleep(1)
-
-    _cleanup_state_files()
-    logging.info("Background monitoring stopped")
+            with _monitor_lock():
+                if _read_text(get_owner_file()) == run_id:
+                    _cleanup_state_files()
+                if _local_owner == (os.getpid(), run_id):
+                    _local_owner = None
+        finally:
+            finished.set()
 
 
 def start_monitoring(interval=300):
-    """Start monitoring in background thread"""
-    global _monitor_thread
+    global _local_owner
+    if type(interval) is not int or interval < 1:
+        return {'success': False, 'message': 'Interval must be a positive integer in seconds', 'pid': None}
 
-    state_file = get_state_file()
-    interval_file = get_interval_file()
+    with _monitor_lock():
+        state = _active_state()
+        if state:
+            message = 'Monitoring is already running' if state == 'running' else 'Monitoring is stopping'
+            return {'success': False, 'message': message, 'pid': _read_pid_record()[0]}
 
-    # Check if already running (cleans up stale files automatically)
-    if is_monitoring():
-        pid, _ = _read_pid_record()
-        return {
-            'success': False,
-            'message': 'Monitoring is already running',
-            'pid': pid
-        }
-
-    try:
-        state_file.write_text('running')
-        interval_file.write_text(str(interval))
-        current_pid = _write_pid_record()
-
-        # Start thread
-        _monitor_thread = threading.Thread(
-            target=_monitor_loop,
-            args=(interval,),
-            daemon=True,
-            name="BarometerMonitor"
-        )
-        _monitor_thread.start()
-
-        return {
-            'success': True,
-            'message': f'Monitoring started (interval: {interval}s)',
-            'pid': current_pid
-        }
-    except Exception as e:
-        _cleanup_state_files()
-        return {
-            'success': False,
-            'message': f'Failed to start: {e}',
-            'pid': None
-        }
+        run_id = uuid4().hex
+        finished = threading.Event()
+        try:
+            pid = _write_pid_record()
+            get_interval_file().write_text(str(interval))
+            get_owner_file().write_text(run_id)
+            # Publish last so older installations can also read the PID.
+            get_state_file().write_text('running')
+            worker = threading.Thread(target=_monitor_loop, args=(interval, run_id, finished),
+                                      daemon=True, name="BarometerMonitor")
+            worker.start()
+            _local_owner = (pid, run_id)
+        except Exception as exc:
+            _cleanup_state_files()
+            return {'success': False, 'message': f'Failed to start: {exc}', 'pid': None}
+    return {'success': True, 'message': f'Monitoring started (interval: {interval}s)',
+            'pid': pid, 'run_id': run_id, 'finished': finished}
 
 
-def stop_monitoring(wait_seconds=3):
-    """Stop background monitoring. Works from any process - signals the
-    real owner through the state file instead of requiring a pid match."""
-    state_file = get_state_file()
+def stop_monitoring(wait_seconds=3, *, run_id=None):
+    """Public stop targets the active worker. Owner cleanup can target a specific run."""
+    with _monitor_lock():
+        had_state = get_state_file().exists()
+        state = _active_state()
+        owner = _read_text(get_owner_file())
+        pid_record = _read_pid_record()
+        if run_id is not None and (not state or owner != run_id):
+            return {'success': True, 'message': 'Monitoring already stopped'}
+        if not state:
+            message = 'Cleared stale monitoring state' if had_state else 'Monitoring is not running'
+            return {'success': had_state, 'message': message}
+        get_state_file().write_text('stop')
 
-    if not state_file.exists():
-        _cleanup_state_files()
-        return {
-            'success': False,
-            'message': 'Monitoring is not running'
-        }
-
-    pid, create_time = _read_pid_record()
-
-    if not _process_still_matches(pid, create_time):
-        # owner's already dead/recycled, nothing to signal
-        _cleanup_state_files()
-        return {
-            'success': True,
-            'message': 'Cleared stale monitoring state (the process behind it was no longer running)'
-        }
-
-    state_file.write_text('stop')
-
-    pid_file = get_pid_file()
-    for _ in range(wait_seconds * 2):
-        if not pid_file.exists():
-            return {
-                'success': True,
-                'message': 'Monitoring stopped'
-            }
-        time.sleep(0.5)
-
-    return {
-        'success': True,
-        'message': 'Stop signal sent - monitoring will halt within a few seconds'
-    }
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        with _monitor_lock():
+            if _read_text(get_owner_file()) != owner or _read_pid_record() != pid_record:
+                return {'success': True, 'message': 'Monitoring stopped'}
+        time.sleep(0.1)
+    return {'success': True, 'message': 'Stop signal sent; waiting for the current scrape to finish'}

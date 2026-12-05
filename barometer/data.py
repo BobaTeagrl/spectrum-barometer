@@ -39,12 +39,9 @@ def load_data(include_archives=False):
 def _load_data(include_archives):
     data_file = get_data_dir() / 'readings.csv'
 
-    if not data_file.exists():
-        return None
-
     dfs = []
-    df = _read_and_clean(data_file)
-    dfs.append(df)
+    if data_file.exists():
+        dfs.append(_read_and_clean(data_file))
 
     if include_archives:
         archive_dir = get_archive_dir()
